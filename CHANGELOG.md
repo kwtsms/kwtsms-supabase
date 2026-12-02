@@ -1,5 +1,10 @@
 # Changelog
 
+## [Unreleased]
+
+### Security
+- The login code (OTP) is no longer stored in the SMS log. Older rows written by earlier versions still hold it; to clear them, run in the SQL editor: `update sms_queue set message = regexp_replace(message, '[0-9]{4,8}', '***', 'g') where template_slug = 'auth_otp';` and the same on `sms_log`.
+
 ## [1.0.0] - Unreleased
 
 ### Added

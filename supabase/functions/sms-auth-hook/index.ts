@@ -132,12 +132,17 @@ Deno.serve(async (req) => {
     })
 
     // Log to sms_queue for audit trail (OTP masked in variables)
+    // 2026-12-02 08:42 +03: the OTP is masked in the logged message too. It was stored in clear, so anyone who could
+    // read sms_queue or sms_log could read a live login code. The SMS itself is unchanged. Task supabase-otp-log.
+    const otp = String(data.sms.otp || '')
+    const sentText = resp.message || message
+    const loggedMessage = otp ? sentText.split(otp).join('***') : sentText
     const { error: insertErr } = await supabaseAdmin.from('sms_queue').insert({
       phone: data.user.phone,
       phone_normalized: resp.phone,
       template_slug: 'auth_otp',
       variables: { otp: '***' },
-      message: resp.message || message,
+      message: loggedMessage,
       language,
       sender_id: senderForMessage,
       recipient_type: 'customer',
