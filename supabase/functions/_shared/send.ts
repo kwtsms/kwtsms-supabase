@@ -5,6 +5,8 @@
 import { sendSms, type SendResult } from './kwtsms-client.ts'
 import { normalizePhone, validatePhone } from './normalize.ts'
 import { cleanMessage } from './clean.ts'
+import { UNKNOWN_OUTCOME_TEXT } from './constants.ts'
+import { error as logError } from './logger.ts'
 
 export interface SmsSendRequest {
   phone: string
@@ -16,6 +18,7 @@ export interface SmsSendRequest {
   defaultCountryCode: string
   coverage: string[] | null
   skipNormalize?: boolean
+  timeoutMs?: number
 }
 
 export interface SmsSendResponse {
@@ -59,12 +62,17 @@ export async function processAndSend(req: SmsSendRequest): Promise<SmsSendRespon
 
   // 5. Send via kwtSMS API
   try {
-    const result = await sendSms(req.username, req.password, phone, message, req.senderId, req.testMode)
+    const result = await sendSms(req.username, req.password, phone, message, req.senderId, req.testMode, req.timeoutMs)
     if (result.result === 'OK') {
       return { ok: true, phone, message, result }
     }
-    return { ok: false, phone, message, result, errorCode: result.code, errorMessage: result.description }
+    if (result.result === 'ERROR' && /^ERR\d{3}$/.test(result.code ?? '')) {
+      return { ok: false, phone, message, result, errorCode: result.code, errorMessage: result.description }
+    }
+    logError('send', 'Unexpected answer from kwtSMS')
   } catch (err) {
-    return { ok: false, phone, message, errorCode: 'API_ERROR', errorMessage: (err as Error).message }
+    // Name only: a parse error message can quote the response body
+    logError('send', 'No usable answer from kwtSMS', { error: (err as Error).name })
   }
+  return { ok: false, phone, message, errorCode: 'UNKNOWN_OUTCOME', errorMessage: UNKNOWN_OUTCOME_TEXT }
 }

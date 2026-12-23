@@ -3,11 +3,17 @@
 // Related: _shared/kwtsms-client.ts, _shared/db.ts
 
 import { supabaseAdmin } from '../_shared/db.ts'
+import { isServiceRole } from '../_shared/auth.ts'
 import { getBalance, getSenderIds, getCoverage } from '../_shared/kwtsms-client.ts'
+import { UNKNOWN_OUTCOME_TEXT } from '../_shared/constants.ts'
 import { log, debug, error as logError, setDebugLogging } from '../_shared/logger.ts'
 
 Deno.serve(async (req) => {
   const ctx = 'sms-cron'
+
+  if (!isServiceRole(req)) {
+    return new Response(JSON.stringify({ error: 'Unauthorized: service_role required' }), { status: 401 })
+  }
 
   try {
     // Fetch settings
@@ -47,7 +53,7 @@ Deno.serve(async (req) => {
       }
     } catch (err) {
       logError(ctx, 'Balance sync failed', { error: (err as Error).message })
-      results.balance = { error: (err as Error).message }
+      results.balance = { error: 'Balance sync failed' }
     }
 
     // Sync sender IDs
@@ -64,7 +70,7 @@ Deno.serve(async (req) => {
       }
     } catch (err) {
       logError(ctx, 'Sender ID sync failed', { error: (err as Error).message })
-      results.senderIds = { error: (err as Error).message }
+      results.senderIds = { error: 'Sender ID sync failed' }
     }
 
     // Sync coverage
@@ -81,50 +87,80 @@ Deno.serve(async (req) => {
       }
     } catch (err) {
       logError(ctx, 'Coverage sync failed', { error: (err as Error).message })
-      results.coverage = { error: (err as Error).message }
+      results.coverage = { error: 'Coverage sync failed' }
     }
 
-    // Retry stuck processing rows (older than 5 minutes)
+    // Release stuck processing rows: claimed (or marked for sending) more than 5 minutes ago
     const MAX_RETRIES = 3
     const fiveMinAgo = new Date(Date.now() - 5 * 60 * 1000).toISOString()
+    const stale = `processed_at.lt.${fiveMinAgo},and(processed_at.is.null,created_at.lt.${fiveMinAgo})`
     const { data: stuckRows } = await supabaseAdmin
       .from('sms_queue')
-      .select('id, retry_count')
+      .select('id, retry_count, error_code, recipient_type')
       .eq('status', 'processing')
-      .lt('created_at', fiveMinAgo)
+      .or(stale)
 
     let retried = 0
     let abandoned = 0
+    let unknown = 0
+    let notSent = 0
 
-    if (stuckRows && stuckRows.length > 0) {
-      for (const row of stuckRows) {
-        const newRetryCount = (row.retry_count || 0) + 1
-        if (newRetryCount > MAX_RETRIES) {
-          await supabaseAdmin.from('sms_queue').update({
-            status: 'failed',
-            error_code: 'MAX_RETRIES',
-            error_message: `Exceeded ${MAX_RETRIES} retry attempts`,
-            retry_count: newRetryCount,
-            processed_at: new Date().toISOString(),
-          }).eq('id', row.id)
-          abandoned++
-        } else {
-          await supabaseAdmin.from('sms_queue').update({
-            status: 'pending',
-            retry_count: newRetryCount,
-          }).eq('id', row.id)
-          retried++
+    for (const row of stuckRows || []) {
+      const retryCount = (row.retry_count || 0) + 1
+      const processedAt = new Date().toISOString()
+      let values: Record<string, unknown>
+      let count: () => void
+
+      if (row.error_code === 'SENDING') {
+        // The API call was started, so kwtSMS may have the message: never send it again
+        values = { status: 'failed', error_code: 'UNKNOWN_OUTCOME', error_message: UNKNOWN_OUTCOME_TEXT, processed_at: processedAt }
+        count = () => unknown++
+      } else if (row.recipient_type === 'admin') {
+        // A retried admin row would expand to every admin again
+        values = {
+          status: 'failed',
+          error_code: 'NOT_SENT',
+          error_message: 'Processing was interrupted before this admin message was sent. It was not sent.',
+          processed_at: processedAt,
         }
+        count = () => notSent++
+      } else if (retryCount > MAX_RETRIES) {
+        values = {
+          status: 'failed',
+          error_code: 'MAX_RETRIES',
+          error_message: `Exceeded ${MAX_RETRIES} retry attempts`,
+          retry_count: retryCount,
+          processed_at: processedAt,
+        }
+        count = () => abandoned++
+      } else {
+        values = { status: 'pending', retry_count: retryCount }
+        count = () => retried++
       }
-      log(ctx, `Stuck rows: ${retried} retried, ${abandoned} abandoned (max retries)`)
+
+      // Same conditions again: a running batch may have touched the row since the select
+      const { data: released, error: releaseErr } = await supabaseAdmin
+        .from('sms_queue')
+        .update(values)
+        .eq('id', row.id)
+        .eq('status', 'processing')
+        .or(stale)
+        .select('id')
+      if (releaseErr) logError(ctx, 'Failed to release stuck row', { id: row.id, error: releaseErr.message })
+      else if (released?.length) count()
+    }
+    if (stuckRows?.length) {
+      log(ctx, `Stuck rows: ${retried} retried, ${abandoned} abandoned, ${unknown} unknown outcome, ${notSent} not sent`)
     }
     results.retried = retried
     results.abandoned = abandoned
+    results.unknown = unknown
+    results.notSent = notSent
 
     log(ctx, 'Daily sync complete', results)
     return new Response(JSON.stringify({ result: 'OK', ...results }), { status: 200 })
   } catch (err) {
     logError(ctx, 'Unhandled error', { error: (err as Error).message })
-    return new Response(JSON.stringify({ error: (err as Error).message }), { status: 500 })
+    return new Response(JSON.stringify({ error: 'Internal error' }), { status: 500 })
   }
 })

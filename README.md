@@ -97,9 +97,13 @@ Four Edge Functions, five database tables, PL/pgSQL triggers for normalization a
    supabase functions deploy
    ```
 
+   > **Never deploy with `--no-verify-jwt`.** `send-sms` and `sms-cron` read the caller's role from the token and rely on Supabase to check its signature, so with this flag they accept an unsigned token. Only `sms-auth-hook` (checks the hook signature itself) and `sms-dashboard` (checks the signed-in admin itself) run without that check, and `supabase/config.toml` already sets this for them.
+
 6. Enable the Send SMS Hook in the Supabase Dashboard:
    - Go to **Authentication > Hooks > Send SMS**
    - Select HTTP and enter the `sms-auth-hook` function URL
+
+   Supabase Auth waits 5 seconds for the hook, so the function waits for kwtSMS at most 4 seconds. If no answer arrives in that time, sign-in returns an error and the log row shows `UNKNOWN_OUTCOME`. A code may still arrive on the phone, but it will not work; ask the user to request a new one.
 
 ### Send an SMS
 
@@ -110,7 +114,7 @@ INSERT INTO sms_queue (phone, template_slug, variables, language)
 VALUES ('965XXXXXXXX', 'order_confirmed', '{"order_id": "1234"}', 'en');
 ```
 
-Or call the RPC function from your app:
+Or call the RPC function:
 
 ```typescript
 const { data } = await supabase.rpc('send_sms', {
@@ -119,6 +123,18 @@ const { data } = await supabase.rpc('send_sms', {
   p_variables: { order_id: '1234' },
   p_language: 'en'
 })
+```
+
+### Who can queue messages
+
+Server code using the `service_role` key, database triggers you write, and admins (`app_metadata.kwtsms_admin = true`) can queue messages. A signed-in ordinary user cannot, so call `send_sms` from your server or a trigger.
+
+A trigger you write queues messages no matter who caused it. If it runs on a table your users can write to, they can make it send SMS with your credits, so check the values it uses (above all the phone number) and limit who can write and how often.
+
+If your app must let any signed-in user queue messages to customers, turn it on. It is off by default, and it lets those users send any text to any number with your credits. Anonymous sign-ins are still refused:
+
+```sql
+update sms_settings set allow_user_send = true where id = 1;
 ```
 
 The queue processor picks up pending rows every 30 seconds, normalizes the phone number, cleans the message, and sends it through the kwtSMS API.
@@ -139,7 +155,7 @@ Templates are editable through the `sms-admin` Edge Function and can be reset to
 
 ## Admin API
 
-The `sms-admin` Edge Function exposes these endpoints (requires `service_role` JWT):
+The `sms-admin` Edge Function exposes these endpoints (requires your project's `service_role` key):
 
 | Method | Path | Description |
 |--------|------|-------------|
@@ -155,6 +171,35 @@ The `sms-admin` Edge Function exposes these endpoints (requires `service_role` J
 | GET | `/balance` | Get cached balance |
 | POST | `/balance/sync` | Sync balance from kwtSMS |
 | POST | `/test-gateway` | Send a test SMS |
+
+## Who can open the dashboard
+
+The `sms-dashboard` function opens only for admins you choose. Until you add one, nobody can sign in.
+
+**Recommended:** set `app_metadata.kwtsms_admin` to `true` on a Supabase Auth user. Only `service_role` can set it. In the SQL editor:
+
+```sql
+update auth.users
+set raw_app_meta_data = coalesce(raw_app_meta_data, '{}'::jsonb) || '{"kwtsms_admin": true}'
+where email = 'you@example.com';
+```
+
+Fallback: list emails in the `KWTSMS_ADMIN_EMAILS` secret (comma separated, any case). Only a confirmed email counts.
+
+```bash
+supabase secrets set KWTSMS_ADMIN_EMAILS=you@example.com,colleague@example.com
+```
+
+> **Warning:** if email confirmation is turned off in your project, every new account counts as confirmed. A stranger can then register a listed address that has no account yet and become admin. Do not use the list in that case. Otherwise, list only addresses of users that already exist.
+
+`user_metadata` is never used, because users can edit it themselves.
+
+### Upgrading from 1.2.1 or earlier
+
+1. Add your admin (above) before you upgrade.
+2. Run `supabase db push`, then `supabase functions deploy` right after it.
+3. Messages still `processing` during the upgrade are marked `failed` with `UNKNOWN_OUTCOME` and are not sent again. Check the kwtSMS archive before sending them again.
+4. Signed-in users can no longer queue messages. If your app relies on that, see [Who can queue messages](#who-can-queue-messages).
 
 ## License
 

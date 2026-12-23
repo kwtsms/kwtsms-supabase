@@ -23,6 +23,7 @@ interface HookPayload {
 
 Deno.serve(async (req) => {
   const ctx = 'sms-auth-hook'
+  const startedAt = Date.now()
 
   try {
     // Verify Standard Webhooks signature
@@ -129,11 +130,12 @@ Deno.serve(async (req) => {
       testMode: settings.test_mode,
       defaultCountryCode: settings.default_country_code,
       coverage: settings.coverage,
+      // Supabase Auth gives up after 5 s: stop waiting for kwtSMS in time to answer it
+      timeoutMs: Math.max(1000, 4000 - (Date.now() - startedAt)),
     })
 
     // Log to sms_queue for audit trail (OTP masked in variables)
-    // 2026-12-02 08:42 +03: the OTP is masked in the logged message too. It was stored in clear, so anyone who could
-    // read sms_queue or sms_log could read a live login code. The SMS itself is unchanged. Task supabase-otp-log.
+    // The logged message is masked too, so the queue and log never hold a usable login code
     const otp = String(data.sms.otp || '')
     const sentText = resp.message || message
     const loggedMessage = otp ? sentText.split(otp).join('***') : sentText

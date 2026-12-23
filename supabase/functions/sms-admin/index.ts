@@ -1,11 +1,12 @@
 // sms-admin: CRUD endpoints for settings, templates, logs, gateway management
-// All endpoints require a valid JWT with service_role privileges
+// All endpoints require the project's service_role key
 // Related: _shared/kwtsms-client.ts, _shared/db.ts, _shared/cors.ts
 
 import { supabaseAdmin } from '../_shared/db.ts'
 import { corsHeaders, corsResponse } from '../_shared/cors.ts'
 import { getBalance, getSenderIds, getCoverage } from '../_shared/kwtsms-client.ts'
 import { processAndSend } from '../_shared/send.ts'
+import { isServiceKey } from '../_shared/auth.ts'
 import { log, error as logError, setDebugLogging } from '../_shared/logger.ts'
 
 function unauthorizedResponse(headers: Record<string, string>): Response {
@@ -25,20 +26,7 @@ Deno.serve(async (req) => {
   const headers = { ...corsHeaders, 'Content-Type': 'application/json' }
 
   try {
-    // Verify service_role authorization
-    const authHeader = req.headers.get('authorization')
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return unauthorizedResponse(headers)
-    }
-    const token = authHeader.replace('Bearer ', '')
-    // Decode JWT payload to check role (Supabase JWTs are standard base64url)
-    try {
-      const payloadB64 = token.split('.')[1]
-      const payload = JSON.parse(atob(payloadB64.replace(/-/g, '+').replace(/_/g, '/')))
-      if (payload.role !== 'service_role') {
-        return unauthorizedResponse(headers)
-      }
-    } catch {
+    if (!isServiceKey(req)) {
       return unauthorizedResponse(headers)
     }
 
@@ -101,7 +89,7 @@ Deno.serve(async (req) => {
       const updates = await req.json()
       // Only allow updating specific fields with type validation
       const allowed: Record<string, unknown> = {}
-      const allowedKeys = ['sender_id', 'default_country_code', 'test_mode', 'gateway_enabled', 'debug_logging']
+      const allowedKeys = ['sender_id', 'default_country_code', 'test_mode', 'gateway_enabled', 'debug_logging', 'allow_user_send']
       for (const key of allowedKeys) {
         if (key in updates) {
           const val = updates[key]
@@ -111,6 +99,7 @@ Deno.serve(async (req) => {
           if (key === 'test_mode' && typeof val !== 'boolean') continue
           if (key === 'gateway_enabled' && typeof val !== 'boolean') continue
           if (key === 'debug_logging' && typeof val !== 'boolean') continue
+          if (key === 'allow_user_send' && typeof val !== 'boolean') continue
           allowed[key] = val
         }
       }
