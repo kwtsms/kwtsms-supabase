@@ -1,9 +1,13 @@
 # Changelog
 
-## [Unreleased]
+## [1.2.2] - 2026-12-24
 
-### Security
-- The login code (OTP) is no longer stored in the SMS log. Older rows written by earlier versions still hold it; to clear them, run in the SQL editor: `update sms_queue set message = regexp_replace(message, '[0-9]{4,8}', '***', 'g') where template_slug = 'auth_otp';` and the same on `sms_log`.
+- Decimal credit values are kept.
+- The dashboard opens only for admins you choose. Add your admin before you upgrade.
+- `send_sms()` from a signed-in user of your app is off by default. To keep it, set `allow_user_send` to true in `sms_settings`.
+- The dashboard page is now at addins.kwtsms.com/supabase.
+- Bug fixes.
+- Upgrade: run `supabase db push` once, then deploy the functions again right after it. Messages still `processing` at that moment are marked `UNKNOWN_OUTCOME` and are not sent again.
 
 ## [1.0.0] - Unreleased
 

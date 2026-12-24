@@ -3,11 +3,16 @@
 // Related: _shared/kwtsms-client.ts, _shared/normalize.ts, _shared/clean.ts
 
 import { supabaseAdmin } from '../_shared/db.ts'
+import { isServiceRole } from '../_shared/auth.ts'
 import { processAndSend } from '../_shared/send.ts'
 import { log, debug, error as logError, setDebugLogging } from '../_shared/logger.ts'
 
 Deno.serve(async (req) => {
   const ctx = 'send-sms'
+
+  if (!isServiceRole(req)) {
+    return new Response(JSON.stringify({ error: 'Unauthorized: service_role required' }), { status: 401 })
+  }
 
   try {
     // Fetch settings
@@ -143,6 +148,7 @@ Deno.serve(async (req) => {
             sender_id: row.sender_id,
             recipient_type: 'admin',
             status: 'processing',
+            processed_at: row.processed_at,
           }).select('*').single()
           if (insertErr) {
             logError(ctx, 'Failed to create admin expansion row', { error: insertErr.message })
@@ -158,8 +164,38 @@ Deno.serve(async (req) => {
     // Process each row via unified send pipeline
     let sent = 0
     let failed = 0
+    let depleted = false
 
     for (const row of expandedRows) {
+      // Writes only while this run still owns the row (same claim time). sms-cron may have
+      // released a row of a long batch, and another run may have claimed it since.
+      const updateOwned = (values: Record<string, unknown>) => {
+        const query = supabaseAdmin.from('sms_queue').update(values).eq('id', row.id).eq('status', 'processing')
+        return (row.processed_at ? query.eq('processed_at', row.processed_at) : query.is('processed_at', null))
+          .select('id')
+      }
+
+      if (depleted) {
+        const { data: closed } = await updateOwned({
+          status: 'failed',
+          error_code: 'ZERO_BALANCE',
+          error_message: 'SMS balance is zero. Recharge at kwtsms.com.',
+          processed_at: new Date().toISOString(),
+        })
+        if (closed?.length) failed++
+        continue
+      }
+
+      // Mark before the API call: a row left in this state is never sent again. No mark, no call.
+      const { data: marked, error: markErr } = await updateOwned({
+        error_code: 'SENDING',
+        processed_at: new Date().toISOString(),
+      })
+      if (markErr || !marked?.length) {
+        logError(ctx, 'Row not marked for sending, skipped', { id: row.id, error: markErr?.message })
+        continue
+      }
+
       const senderForMessage = row.sender_id || settings.sender_id || 'KWT-SMS'
 
       const resp = await processAndSend({
@@ -175,20 +211,23 @@ Deno.serve(async (req) => {
       })
 
       if (resp.ok && resp.result) {
-        await supabaseAdmin.from('sms_queue').update({
+        const { error: saveErr } = await supabaseAdmin.from('sms_queue').update({
           status: 'sent',
+          error_code: null,
+          error_message: null,
           msg_id: resp.result['msg-id'],
           points_charged: resp.result['points-charged'],
           balance_after: resp.result['balance-after'],
           api_response: resp.result,
           processed_at: new Date().toISOString(),
         }).eq('id', row.id)
+        if (saveErr) logError(ctx, 'Failed to save send result', { id: row.id, error: saveErr.message })
         sent++
 
         // Stop sending if balance hits zero
         if (resp.result['balance-after'] !== undefined && resp.result['balance-after'] <= 0) {
           log(ctx, 'Balance depleted mid-batch, stopping')
-          break
+          depleted = true
         }
       } else {
         const status = resp.errorCode === 'NO_COVERAGE' ? 'skipped' : 'failed'
@@ -207,7 +246,7 @@ Deno.serve(async (req) => {
     return new Response(JSON.stringify({ sent, failed, duplicates: duplicateIds.length }), { status: 200 })
   } catch (err) {
     logError(ctx, 'Unhandled error', { error: (err as Error).message })
-    return new Response(JSON.stringify({ error: (err as Error).message }), { status: 500 })
+    return new Response(JSON.stringify({ error: 'Internal error' }), { status: 500 })
   }
 })
 

@@ -1,10 +1,10 @@
 // sms-dashboard: Admin dashboard UI + API proxy
 // Serves SPA on GET, proxies /api/* to sms-admin with service_role auth
-// All API calls require valid Supabase Auth JWT
+// Only dashboard admins may use it (see _shared/admin.ts)
 // Related: sms-admin/index.ts, _shared/db.ts
 
 import { HTML } from './html.ts'
-import { supabaseAdmin } from '../_shared/db.ts'
+import { dashboardAccess, NOT_ADMIN_MESSAGE } from '../_shared/admin.ts'
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!
 const SERVICE_ROLE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
@@ -17,16 +17,18 @@ const CORS_HEADERS = {
   'Access-Control-Allow-Headers': 'Content-Type, Authorization',
 }
 
-async function verifyAuth(req: Request): Promise<boolean> {
-  const authHeader = req.headers.get('Authorization') || ''
-  if (!authHeader.startsWith('Bearer ')) return false
-  const token = authHeader.slice(7)
-  try {
-    const { data: { user }, error } = await supabaseAdmin.auth.getUser(token)
-    return !error && !!user
-  } catch {
-    return false
-  }
+function errorResponse(status: number, error: string): Response {
+  return new Response(
+    JSON.stringify({ error }),
+    { status, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } },
+  )
+}
+
+// Returns the refusal to send, or null when the token belongs to an admin
+async function refuseUnlessAdmin(token: string): Promise<Response | null> {
+  const access = await dashboardAccess(token)
+  if (access === 'admin') return null
+  return access === 'not_admin' ? errorResponse(403, NOT_ADMIN_MESSAGE) : errorResponse(401, 'Unauthorized')
 }
 
 Deno.serve(async (req) => {
@@ -63,6 +65,8 @@ Deno.serve(async (req) => {
           { status: 401, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } },
         )
       }
+      const refused = await refuseUnlessAdmin(data.access_token)
+      if (refused) return refused
       return new Response(
         JSON.stringify({ access_token: data.access_token, user: { email: data.user?.email } }),
         { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } },
@@ -77,19 +81,14 @@ Deno.serve(async (req) => {
 
   // API proxy: forward /api/* to sms-admin or REST API
   if (path.startsWith('api/')) {
-    // Verify Supabase Auth JWT
-    const authenticated = await verifyAuth(req)
-    if (!authenticated) {
-      return new Response(
-        JSON.stringify({ error: 'Unauthorized' }),
-        { status: 401, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } },
-      )
-    }
+    const authHeader = req.headers.get('Authorization') || ''
+    const refused = await refuseUnlessAdmin(authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '')
+    if (refused) return refused
     return handleApiProxy(req, path.slice(4), url.search)
   }
 
   // Redirect to dashboard with project URL pre-filled
-  const dashboardUrl = 'https://kwtsms.github.io/kwtsms-supabase/?project=' + encodeURIComponent(SUPABASE_URL)
+  const dashboardUrl = 'https://addins.kwtsms.com/supabase/?project=' + encodeURIComponent(SUPABASE_URL)
   return Response.redirect(dashboardUrl, 302)
 })
 
@@ -130,8 +129,10 @@ async function handleApiProxy(req: Request, apiPath: string, search: string): Pr
     const body = ['GET', 'HEAD'].includes(method) ? undefined : await req.text()
     const resp = await fetch(targetUrl, { method, headers, body })
     const respBody = await resp.text()
-    return new Response(respBody, {
-      status: resp.status,
+    // A delete answers 204 with no body, but the page reads JSON from every answer
+    const empty = resp.status === 204
+    return new Response(empty ? JSON.stringify({ result: 'OK' }) : respBody, {
+      status: empty ? 200 : resp.status,
       headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
     })
   } catch (err) {

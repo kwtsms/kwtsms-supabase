@@ -1,7 +1,7 @@
 // kwtSMS API wrapper: uses npm:kwtsms package with direct fetch fallback
 // Related: send-sms/index.ts, sms-auth-hook/index.ts, sms-cron/index.ts, sms-admin/index.ts
 
-import { ENDPOINTS, USER_AGENT } from './constants.ts' // 2026-11-05 15:09 +03: USER_AGENT, #939
+import { ENDPOINTS, USER_AGENT } from './constants.ts'
 import { log, debug, error as logError } from './logger.ts'
 
 interface SendResult {
@@ -41,7 +41,7 @@ export type { SendResult, BalanceResult, SenderIdResult, CoverageResult }
 
 const API_TIMEOUT_MS = 15_000
 
-async function apiCall<T>(endpoint: string, body: Record<string, unknown>): Promise<T> {
+async function apiCall<T>(endpoint: string, body: Record<string, unknown>, timeoutMs = API_TIMEOUT_MS): Promise<T> {
   debug('kwtsms-client', `API call to ${endpoint}`)
 
   const response = await fetch(endpoint, {
@@ -49,13 +49,18 @@ async function apiCall<T>(endpoint: string, body: Record<string, unknown>): Prom
     headers: {
       'Content-Type': 'application/json',
       'Accept': 'application/json',
-      'User-Agent': USER_AGENT, // 2026-11-05 15:09 +03: identify the integration, #939
+      'User-Agent': USER_AGENT, // identifies the integration
     },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(API_TIMEOUT_MS),
+    // A followed 307/308 would post the login and the message again
+    redirect: 'manual',
+    signal: AbortSignal.timeout(timeoutMs),
   })
 
+  if (response.status >= 300 && response.status < 400) throw new Error('Redirect from kwtSMS')
   const data = await response.json() as T
+  // Outside 2xx only an ERROR body is an answer
+  if (!response.ok && (data as Record<string, unknown>).result !== 'ERROR') throw new Error('Bad answer from kwtSMS')
   debug('kwtsms-client', `API response from ${endpoint}`, { result: (data as Record<string, unknown>).result })
   return data
 }
@@ -66,7 +71,8 @@ export async function sendSms(
   mobile: string,
   message: string,
   senderId: string,
-  testMode: boolean
+  testMode: boolean,
+  timeoutMs?: number
 ): Promise<SendResult> {
   log('kwtsms-client', 'Sending SMS', { mobile: mobile.slice(0, 3) + '****' })
 
@@ -77,7 +83,7 @@ export async function sendSms(
     mobile,
     message,
     test: testMode ? 1 : 0,
-  })
+  }, timeoutMs)
 
   if (result.result === 'OK') {
     log('kwtsms-client', 'SMS sent', {
