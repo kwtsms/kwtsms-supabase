@@ -5,6 +5,8 @@
 import { supabaseAdmin } from '../_shared/db.ts'
 import { isServiceRole } from '../_shared/auth.ts'
 import { processAndSend } from '../_shared/send.ts'
+import type { SendResult } from '../_shared/kwtsms-client.ts'
+import { noteLogin } from '../_shared/login.ts'
 import { log, debug, error as logError, setDebugLogging } from '../_shared/logger.ts'
 
 Deno.serve(async (req) => {
@@ -165,6 +167,7 @@ Deno.serve(async (req) => {
     let sent = 0
     let failed = 0
     let depleted = false
+    let lastAnswer: SendResult | undefined
 
     for (const row of expandedRows) {
       // Writes only while this run still owns the row (same claim time). sms-cron may have
@@ -209,6 +212,7 @@ Deno.serve(async (req) => {
         coverage: settings.coverage,
         skipNormalize: true,
       })
+      lastAnswer = resp.result ?? lastAnswer
 
       if (resp.ok && resp.result) {
         const { error: saveErr } = await supabaseAdmin.from('sms_queue').update({
@@ -241,6 +245,8 @@ Deno.serve(async (req) => {
         failed++
       }
     }
+
+    await noteLogin(lastAnswer)
 
     log(ctx, `Batch complete: ${sent} sent, ${failed} failed, ${duplicateIds.length} duplicates skipped`)
     return new Response(JSON.stringify({ sent, failed, duplicates: duplicateIds.length }), { status: 200 })
