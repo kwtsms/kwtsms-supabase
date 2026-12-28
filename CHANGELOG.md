@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-30
+
 - The dashboard shows a notice when kwtSMS refuses the saved API username or API password.
 - Bug fixes.
 - Upgrade: run `supabase db push`, then deploy the functions again.

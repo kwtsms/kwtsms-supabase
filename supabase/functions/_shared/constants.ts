@@ -13,7 +13,7 @@ export const KWTSMS_API_BASE = 'https://www.kwtsms.com/API'
 
 // User-Agent sent on every kwtSMS call: integration name and version only, no personal data.
 // Keep equal to the latest release tag.
-export const USER_AGENT = 'kwtsms-supabase/1.2.2'
+export const USER_AGENT = 'kwtsms-supabase/1.3.0'
 
 // Recorded when a send request got no usable answer: kwtSMS may have accepted it, so it is never resent
 export const UNKNOWN_OUTCOME_TEXT =
