@@ -5,6 +5,7 @@
 import { supabaseAdmin } from '../_shared/db.ts'
 import { isServiceRole } from '../_shared/auth.ts'
 import { getBalance, getSenderIds, getCoverage } from '../_shared/kwtsms-client.ts'
+import { noteLogin } from '../_shared/login.ts'
 import { UNKNOWN_OUTCOME_TEXT } from '../_shared/constants.ts'
 import { log, debug, error as logError, setDebugLogging } from '../_shared/logger.ts'
 
@@ -41,6 +42,7 @@ Deno.serve(async (req) => {
     try {
       log(ctx, 'Syncing balance')
       const balanceResult = await getBalance(settings.kwtsms_username, settings.kwtsms_password)
+      await noteLogin(balanceResult)
       if (balanceResult.result === 'OK') {
         await supabaseAdmin.from('sms_settings').update({
           cached_balance: balanceResult.available,

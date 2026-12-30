@@ -4,6 +4,7 @@
 
 import { supabaseAdmin } from '../_shared/db.ts'
 import { corsHeaders, corsResponse } from '../_shared/cors.ts'
+import { noteLogin } from '../_shared/login.ts'
 import { getBalance, getSenderIds, getCoverage } from '../_shared/kwtsms-client.ts'
 import { processAndSend } from '../_shared/send.ts'
 import { isServiceKey } from '../_shared/auth.ts'
@@ -57,6 +58,8 @@ Deno.serve(async (req) => {
         coverage: coverageResult.result === 'OK' ? coverageResult.prefixes : null,
         balance_synced_at: new Date().toISOString(),
       }).eq('id', 1)
+
+      await noteLogin(balanceResult)
 
       log(ctx, 'Gateway login successful', { balance: balanceResult.available })
 
@@ -258,6 +261,7 @@ Deno.serve(async (req) => {
       }
 
       const result = await getBalance(settings.kwtsms_username, settings.kwtsms_password)
+      await noteLogin(result)
       if (result.result === 'OK') {
         await supabaseAdmin.from('sms_settings').update({
           cached_balance: result.available,
@@ -298,6 +302,7 @@ Deno.serve(async (req) => {
           defaultCountryCode: settings.default_country_code,
           coverage: settings.coverage,
         })
+        await noteLogin(resp.result)
         results.push({ phone: resp.phone, ok: resp.ok, result: resp.result || null, error: resp.errorMessage || null })
       }
 

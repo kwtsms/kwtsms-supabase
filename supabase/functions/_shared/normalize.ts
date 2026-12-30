@@ -18,10 +18,12 @@ try {
 }
 
 export function normalizePhone(phone: string, defaultCountryCode: string = '965'): string {
+  // Written with + or 00: the country code is already there
+  const hasCountryCode = /^[^\d٠-٩۰-۹+]*(\+|00|٠٠|۰۰)/.test(phone)
   if (normalizePhoneFn) {
     const result = normalizePhoneFn(phone)
     // Package doesn't prepend country code for local numbers
-    if (result && /^\d+$/.test(result) && result.length <= 9 && result.length >= 7) {
+    if (!hasCountryCode && result && /^\d+$/.test(result) && result.length <= 9 && result.length >= 7) {
       return defaultCountryCode + result
     }
     return result
@@ -38,7 +40,7 @@ export function normalizePhone(phone: string, defaultCountryCode: string = '965'
   // Strip leading 0
   if (cleaned.startsWith('0') && cleaned.length > 1) cleaned = cleaned.slice(1)
   // Prepend country code if short
-  if (cleaned.length <= 9 && cleaned.length >= 7) {
+  if (!hasCountryCode && cleaned.length <= 9 && cleaned.length >= 7) {
     cleaned = defaultCountryCode + cleaned
   }
   return cleaned

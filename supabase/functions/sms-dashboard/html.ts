@@ -782,6 +782,12 @@ export const HTML = `<!DOCTYPE html>
         div.textContent = 'Gateway is disabled. Enable it in Settings.';
         warnings.appendChild(div);
       }
+      if (settings.login_refused) {
+        var div3 = document.createElement('div');
+        div3.className = 'alert alert-danger';
+        div3.textContent = 'kwtSMS refused the saved API username or API password. No SMS is sent. Save the right ones with POST /login of sms-admin (see the README).';
+        warnings.appendChild(div3);
+      }
       if (settings.cached_balance !== null && settings.cached_balance <= 0) {
         var div2 = document.createElement('div');
         div2.className = 'alert alert-danger';
@@ -808,6 +814,9 @@ export const HTML = `<!DOCTYPE html>
       var result = await api('POST', 'balance/sync');
       if (result && result.result === 'OK') {
         showToast('Balance synced: ' + result.available, 'success');
+        loadDashboard();
+      } else if (result) {
+        showToast('Sync failed: ' + (result.description || 'no usable answer from kwtSMS'), 'error');
         loadDashboard();
       }
       btn.disabled = false;
